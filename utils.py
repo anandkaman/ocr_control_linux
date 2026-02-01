@@ -126,12 +126,20 @@ class SessionState:
 
     def mark_processed(self, file_name: str, success: bool):
         """Mark a file as processed"""
+        MAX_HISTORY = 1000  # Keep only last 1000 files to prevent memory leak
+
         if success:
             if file_name not in self.state["processed_files"]:
                 self.state["processed_files"].append(file_name)
+                # Cap array size to prevent indefinite growth
+                if len(self.state["processed_files"]) > MAX_HISTORY:
+                    self.state["processed_files"] = self.state["processed_files"][-MAX_HISTORY:]
         else:
             if file_name not in self.state["failed_files"]:
                 self.state["failed_files"].append(file_name)
+                # Cap array size to prevent indefinite growth
+                if len(self.state["failed_files"]) > MAX_HISTORY:
+                    self.state["failed_files"] = self.state["failed_files"][-MAX_HISTORY:]
         self.save()
 
     def get_progress(self) -> tuple:

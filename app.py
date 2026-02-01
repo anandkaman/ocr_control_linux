@@ -1,6 +1,6 @@
 """
 PDF24 Batch OCR Processor - Streamlit Application
-Crash-resistant parallel OCR processing for Windows
+Crash-resistant parallel OCR processing (Windows & Linux)
 """
 import streamlit as st
 from streamlit_autorefresh import st_autorefresh
@@ -10,7 +10,8 @@ from datetime import datetime
 import time
 import json
 
-import config
+import config  # Auto-detects OS and uses appropriate paths
+
 from ocr_processor import (
     validate_ocr_tool,
     process_single_pdf,
@@ -195,10 +196,9 @@ def run_processing(input_folder, output_folder, error_folder, num_workers, langu
 
                 log_display.text("\n".join(log_messages[-15:]))
 
-        # Batch complete, check for new files
+        # Batch complete, immediately check for new files (no delay)
         progress_bar.progress(1.0)
         current_file_display.text("Batch complete. Checking for new files...")
-        time.sleep(1)
 
     # Processing stopped
     st.session_state.processing = False
@@ -336,6 +336,7 @@ def main():
 
         st.session_state.processing = True
         st.session_state.stop_requested = False
+        st.session_state.results = []  # Clear old results to prevent memory leak
 
         run_processing(
             input_folder, output_folder, config.DEFAULT_ERROR_FOLDER,

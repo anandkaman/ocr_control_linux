@@ -4,25 +4,36 @@ __pycache__/
 *$py.class
 *.so
 .Python
-venv/
 env/
-.venv/
+venv/
+ENV/
+*.egg-info/
 
-# Logs (keep only structure, not actual logs)
+# Logs
 *.log
 *.log.*
+worker.log*
+cleanup.log
 
-# Runtime files
-auto_start.json
+# State files
 processing_state.json
+
+# System files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
 
 # IDE
 .vscode/
 .idea/
+*.sublime-*
 
-# Service logs
-service_stdout.log
-service_stderr.log
+# Temporary files
+*.tmp
+*.temp
+*.bak
 
-# NSSM executable (users should download their own)
-nssm.exe
+# Wine temp
+.wine/

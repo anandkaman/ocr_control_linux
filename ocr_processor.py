@@ -1,16 +1,19 @@
 """
 Core OCR processing logic using PDF24 OCR CLI (pdf24-Ocr.exe)
+Supports both Windows (native) and Linux (via Wine)
 """
 import subprocess
 import os
 import logging
 import time
+import platform
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
 from datetime import datetime
 
-import config
+import config  # Auto-detects OS and uses appropriate paths
+IS_LINUX = config.IS_LINUX
 
 # Setup logging - console only (file logging handled by caller: worker.pyw or app.py)
 logger = logging.getLogger(__name__)
@@ -38,31 +41,64 @@ def validate_ocr_tool() -> bool:
 
 
 def kill_process_tree(pid: int) -> None:
-    """Kill a process and all its children (Windows)"""
+    """Kill a process and all its children (cross-platform)"""
     try:
-        # Use taskkill to kill process tree on Windows
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(pid)],
-            capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-        )
+        if IS_LINUX:
+            # Linux: use pkill or kill
+            subprocess.run(
+                ["kill", "-9", str(pid)],
+                capture_output=True
+            )
+        else:
+            # Windows: use taskkill
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            )
         logger.debug(f"Killed process tree for PID {pid}")
     except Exception as e:
         logger.warning(f"Could not kill process tree {pid}: {e}")
 
 
 def kill_pdf24_processes() -> None:
-    """Kill any hanging PDF24 OCR processes"""
+    """Kill any hanging PDF24 OCR processes and Wine helpers"""
     try:
-        # Kill pdf24-Ocr.exe processes
-        subprocess.run(
-            ["taskkill", "/F", "/IM", "pdf24-Ocr.exe"],
-            capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-        )
-        logger.debug("Killed hanging PDF24 processes")
+        if IS_LINUX:
+            # Linux: kill Wine processes running pdf24-Ocr.exe
+            subprocess.run(
+                ["pkill", "-9", "-f", "pdf24-Ocr.exe"],
+                capture_output=True
+            )
+            # Also kill orphaned Wine helper processes that may leak
+            subprocess.run(
+                ["pkill", "-9", "-f", "wineserver"],
+                capture_output=True
+            )
+            subprocess.run(
+                ["pkill", "-9", "-f", "winedevice.exe"],
+                capture_output=True
+            )
+        else:
+            # Windows: use taskkill
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "pdf24-Ocr.exe"],
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            )
+        logger.debug("Killed hanging PDF24 and Wine processes")
     except Exception as e:
-        logger.warning(f"Could not kill PDF24 processes: {e}")
+        logger.warning(f"Could not kill PDF24/Wine processes: {e}")
+
+
+def linux_to_wine_path(linux_path: str) -> str:
+    """Convert Linux path to Wine Z: drive path"""
+    # Expand user paths like ~/
+    expanded = os.path.abspath(os.path.expanduser(linux_path))
+    # Convert to Windows-style path with Z: drive
+    # Z: maps to / on Linux
+    wine_path = "Z:" + expanded.replace("/", "\\")
+    return wine_path
 
 
 def build_ocr_command(input_path: str, output_path: str,
@@ -70,6 +106,7 @@ def build_ocr_command(input_path: str, output_path: str,
                       dpi: int = None) -> list:
     """
     Build the PDF24 OCR CLI command
+    On Linux, wraps the command with Wine
 
     Args:
         input_path: Path to input PDF file
@@ -84,11 +121,21 @@ def build_ocr_command(input_path: str, output_path: str,
     lang = language or config.OCR_LANGUAGES
     dpi_val = dpi or config.OCR_DPI
 
+    # On Linux with Wine, convert paths to Z: drive format
+    if IS_LINUX:
+        ocr_tool = linux_to_wine_path(config.OCR_TOOL_PATH)
+        input_file = linux_to_wine_path(input_path)
+        output_file = linux_to_wine_path(output_path)
+    else:
+        ocr_tool = config.OCR_TOOL_PATH
+        input_file = input_path
+        output_file = output_path
+
     # pdf24-Ocr.exe syntax:
     # pdf24-Ocr.exe -outputFile "output.pdf" -language eng+kan -dpi 300 -deskew "input.pdf"
     cmd = [
-        config.OCR_TOOL_PATH,
-        "-outputFile", output_path,
+        ocr_tool,
+        "-outputFile", output_file,
         "-language", lang,
         "-dpi", str(dpi_val),
     ]
@@ -100,7 +147,15 @@ def build_ocr_command(input_path: str, output_path: str,
         cmd.append("-removeBackground")
 
     # Input file goes last
-    cmd.append(input_path)
+    cmd.append(input_file)
+
+    # On Linux, wrap the entire command with Wine
+    if IS_LINUX:
+        wine_cmd = ["wine"]
+        # Add Wine prefix if configured
+        if hasattr(config, 'WINE_PREFIX') and config.WINE_PREFIX:
+            wine_cmd = ["env", f"WINEPREFIX={config.WINE_PREFIX}"] + wine_cmd
+        cmd = wine_cmd + cmd
 
     return cmd
 
@@ -200,18 +255,26 @@ def process_single_pdf(file_path: str, output_folder: str,
             cleanup_partial_output(output_path)
 
             # Run PDF24 OCR CLI using Popen for better process control
-            # Use HIGH_PRIORITY_CLASS for maximum performance
-            creation_flags = 0
-            if os.name == 'nt':
-                creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.HIGH_PRIORITY_CLASS
+            # Use HIGH_PRIORITY_CLASS for maximum performance on Windows
+            # Use nice/ionice for maximum performance on Linux
+            popen_kwargs = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True
+            }
 
-            process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                creationflags=creation_flags
-            )
+            if IS_LINUX:
+                # Linux: Use nice for CPU priority and ionice for I/O priority
+                # nice -n -10 = high CPU priority
+                # ionice -c 2 -n 0 = best-effort I/O with highest priority
+                nice_cmd = ["nice", "-n", "-10", "ionice", "-c", "2", "-n", "0"]
+                cmd = nice_cmd + cmd
+            else:
+                # Windows-specific flags
+                creation_flags = subprocess.CREATE_NO_WINDOW | subprocess.HIGH_PRIORITY_CLASS
+                popen_kwargs["creationflags"] = creation_flags
+
+            process = subprocess.Popen(cmd, **popen_kwargs)
 
             try:
                 stdout, stderr = process.communicate(timeout=600)  # 10 minute timeout

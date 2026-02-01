@@ -1,0 +1,7 @@
+{
+  "auto_start": true,
+  "workers": 4,
+  "language": "eng+kan",
+  "deskew": false,
+  "delete_input": true
+}

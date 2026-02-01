@@ -18,7 +18,8 @@ from datetime import datetime
 # Add current directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import config
+import config  # Auto-detects OS and uses appropriate paths
+
 from ocr_processor import process_single_pdf, get_pending_files, get_processed_count
 from utils import ensure_folder_exists
 
@@ -144,9 +145,11 @@ def main():
                     settings
                 )
                 logger.info(f"Batch complete: {success} success, {fail} failed")
-
-            # Wait before next check
-            time.sleep(CHECK_INTERVAL)
+                # Immediately check for more files (no delay)
+                continue
+            else:
+                # No files found - wait before next check
+                time.sleep(CHECK_INTERVAL)
 
         except KeyboardInterrupt:
             logger.info("Worker stopped by user")
